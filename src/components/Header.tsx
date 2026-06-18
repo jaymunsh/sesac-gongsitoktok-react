@@ -11,18 +11,11 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import LogoutModal from './LogoutModal';
 
+
 export default function Header() {
   const { isLoggedIn, user } = useAuthStore();
   const navigate = useNavigate();
   const [showLogoutModal, setShowLogoutModal] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (searchQuery.trim()) {
-      navigate(`/search?q=${encodeURIComponent(searchQuery.trim())}`);
-    }
-  };
 
   return (
     <>
@@ -45,31 +38,8 @@ export default function Header() {
               </span>
             </Link>
 
-            {/* 오른쪽: 검색창 + 인증 버튼 영역 */}
+            {/* 오른쪽: 인증 버튼 영역 */}
             <div className="flex items-center gap-3">
-              {/* 기업명 검색창 */}
-              {/* 수정사항 반영: 헤더 우측 원복 — 검색창 크기를 커지기 전 원래 사이즈로 복원 */}
-              <form onSubmit={handleSearch} className="hidden sm:flex items-center">
-                <div className="relative">
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="기업명"
-                    className="w-36 pl-3 pr-8 py-1 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-green-600 focus:ring-1 focus:ring-green-600"
-                  />
-                  <button
-                    type="submit"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-green-700 transition-colors"
-                  >
-                    <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M17 11A6 6 0 1 1 5 11a6 6 0 0 1 12 0z" />
-                    </svg>
-                  </button>
-                </div>
-              </form>
-
-              {/* 수정사항 반영: 헤더 우측 원복 — 인증 버튼 크기를 커지기 전 원래 사이즈로 복원 */}
               <div className="flex items-center gap-2">
               {isLoggedIn ? (
                 <>
