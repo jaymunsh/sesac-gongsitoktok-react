@@ -1,0 +1,70 @@
+/* Tailwind CSS v4 기본 임포트 */
+@import "tailwindcss";
+
+/* 전역 기본 스타일
+   - 폰트: 한국어 지원을 위해 Noto Sans KR 계열 우선
+   - 배경: 흰색 고정 (공시 사이트 신뢰감)
+   - 스크롤: 부드럽게 */
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    background-color: #ffffff;
+    color: #1e293b;
+    font-family: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo',
+      'Noto Sans KR', 'Malgun Gothic', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    scroll-behavior: smooth;
+  }
+
+  #root {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+/* 채팅 패널 슬라이드 애니메이션
+   - translateX로 오른쪽에서 밀려 들어오는 효과 */
+@layer utilities {
+  .chat-panel-enter {
+    animation: slideInRight 0.25s ease-out;
+  }
+
+  @keyframes slideInRight {
+    from {
+      transform: translateX(100%);
+      opacity: 0;
+    }
+    to {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+
+  /* 스트리밍 중 깜빡이는 커서 효과 */
+  .streaming-cursor::after {
+    content: '|';
+    animation: blink 0.7s step-end infinite;
+    color: #15803d;
+  }
+
+  @keyframes blink {
+    50% { opacity: 0; }
+  }
+
+  /* 스크롤바 커스텀 (채팅 패널용) */
+  .custom-scrollbar::-webkit-scrollbar {
+    width: 4px;
+  }
+  .custom-scrollbar::-webkit-scrollbar-track {
+    background: #f0fdf4;
+  }
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    background: #22c55e;
+    border-radius: 2px;
+  }
+}
