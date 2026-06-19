@@ -1,38 +1,73 @@
-// ============================================================
-// Axios 공통 인스턴스 설정
-// - baseURL: 환경변수로 관리 (개발: Vite 프록시 → /api, 운영: 실제 도메인)
-// - 요청 인터셉터: Authorization 헤더에 토큰 자동 첨부
-// - 응답 인터셉터: 401 → 로그아웃 처리, 공통 에러 핸들링
-// ============================================================
-
+// #TODO: VITE_API_BASE_URL
+// 배포 시 프로젝트 루트에 .env 파일을 만들고 아래 줄을 추가하세요:
+//   VITE_API_BASE_URL=http://[실제 서버 주소]
+// 개발 중에는 http://localhost:8080 으로 고정됩니다.
 import axios from 'axios';
+import { useAuthStore } from '../store/authStore';
+
+const BASE_URL = 'http://localhost:8080';
 
 const api = axios.create({
-  // VITE_API_BASE_URL이 없으면 Vite 프록시가 처리하는 '/api' 사용
-  baseURL: import.meta.env.VITE_API_BASE_URL ?? '/api',
+  baseURL: BASE_URL,
   headers: { 'Content-Type': 'application/json' },
   timeout: 10000,
+  withCredentials: true, // Refresh Token httpOnly 쿠키 자동 송수신
 });
 
-// 요청 인터셉터: localStorage에 저장된 토큰을 Authorization 헤더에 자동 첨부
+// 요청 인터셉터: Zustand 메모리 토큰 → Authorization 헤더 첨부
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('accessToken');
+  const token = useAuthStore.getState().token;
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
 
-// 응답 인터셉터: 401 Unauthorized → 토큰 삭제 후 로그인 페이지로 이동
+let isRefreshing = false;
+
+// 응답 인터셉터: 401 → refresh 1회 재시도
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      localStorage.removeItem('accessToken');
-      window.location.href = '/login';
+  async (error) => {
+    const status = error.response?.status;
+    const code = error.response?.data?.code as string | undefined;
+    const originalRequest = error.config;
+
+    if (status === 401 && !originalRequest._retry) {
+      // Refresh Token 탈취 감지 → 재시도 없이 즉시 로그아웃
+      if (code === 'REFRESH_TOKEN_REUSED') {
+        useAuthStore.getState().clearAuth();
+        window.location.href = '/login';
+        return Promise.reject(error);
+      }
+
+      if (!isRefreshing) {
+        isRefreshing = true;
+        originalRequest._retry = true;
+
+        try {
+          // api 인스턴스 재진입 방지 → 일반 axios로 직접 호출
+          const res = await axios.post<{ accessToken: string }>(
+            `${BASE_URL}/api/v1/auth/refresh`,
+            {},
+            { withCredentials: true }
+          );
+          const newToken = res.data.accessToken;
+          useAuthStore.getState().setToken(newToken);
+          originalRequest.headers.Authorization = `Bearer ${newToken}`;
+          isRefreshing = false;
+          return api(originalRequest);
+        } catch {
+          isRefreshing = false;
+          useAuthStore.getState().clearAuth();
+          window.location.href = '/login';
+          return Promise.reject(error);
+        }
+      }
     }
+
     return Promise.reject(error);
-  },
+  }
 );
 
 export default api;

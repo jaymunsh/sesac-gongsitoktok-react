@@ -67,7 +67,7 @@ export default function MainPage() {
         {companies && (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
             {companies.map((company) => (
-              <CompanyCard key={company.id} company={company} />
+              <CompanyCard key={company.corpCode} company={company} />
             ))}
           </div>
         )}

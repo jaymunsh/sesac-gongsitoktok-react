@@ -45,7 +45,7 @@ export default function Header() {
                 <>
                   {/* 로그인 상태: 사용자 이름 + 마이페이지 + 로그아웃 */}
                   <span className="text-xs text-slate-500 hidden sm:block">
-                    {user?.name}님
+                    {user?.nickname}님
                   </span>
                   <button
                     onClick={() => navigate('/mypage')}
