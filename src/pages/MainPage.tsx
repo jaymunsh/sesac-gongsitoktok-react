@@ -8,14 +8,16 @@
 import { useQuery } from '@tanstack/react-query';
 import CompanyCard from '../components/CompanyCard';
 import ExchangeRateChart from '../components/ExchangeRateChart';
-import { getCompanies } from '../services/company';
+import { getMainCompanies, getCompanyCount } from '../services/company';
 
 export default function MainPage() {
   const { data: companies, isLoading, isError, refetch } = useQuery({
     queryKey: ['companies'],
-    queryFn: getCompanies,
+    queryFn: getMainCompanies,
     staleTime: 1000 * 60 * 10,  // 10분간 캐시 유지
   });
+
+  const { data: countData } = useQuery({ queryKey: ['companyCount'], queryFn: getCompanyCount });
 
   return (
     <main className="flex-1 bg-white">
@@ -25,7 +27,7 @@ export default function MainPage() {
           공시 톡톡
         </h1>
         <p className="text-green-200 text-sm">
-          10대 기업의 공시 자료를 AI로 빠르게 파악하세요
+          {countData?.count ?? 0}대 기업의 공시 자료를 AI로 빠르게 파악하세요
         </p>
       </section>
 

@@ -19,7 +19,7 @@ export default function CompanyCard({ company }: CompanyCardProps) {
         transition-all duration-200 cursor-pointer w-full
       "
     >
-      <div className="w-16 h-16 rounded-xl flex items-center justify-center bg-green-100 text-green-700 text-xl font-bold">
+      <div className="w-16 h-16 rounded-xl flex items-center justify-center text-green-700 text-xl font-bold">
         {company.logoUrl ? (
           <img
             src={company.logoUrl}

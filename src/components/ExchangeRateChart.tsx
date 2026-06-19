@@ -2,7 +2,7 @@
 // - frankfurter.app API (무료, API키 불필요, ECB 데이터)
 // - USD/EUR/JPY/CNY → KRW 최근 30일 추이
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import axios from 'axios';
 import {
@@ -21,6 +21,16 @@ const CURRENCIES = [
   { code: 'JPY', label: '엔화', unit: '100JPY/KRW', color: '#dc2626' },
   { code: 'CNY', label: '위안', unit: 'CNY/KRW', color: '#d97706' },
 ];
+
+// 영업일 기준 근사치 (1주≈5, 1개월≈22, 3개월≈66, 6개월≈132)
+const PERIODS = [
+  { key: '1w', label: '1주',   days: 5   },
+  { key: '1m', label: '1개월', days: 22  },
+  { key: '3m', label: '3개월', days: 66  },
+  { key: '6m', label: '6개월', days: 132 },
+] as const;
+
+type PeriodKey = (typeof PERIODS)[number]['key'];
 
 type RatePoint = { date: string; rate: number };
 
@@ -49,8 +59,7 @@ async function fetchRates(currency: string): Promise<RatePoint[]> {
         ? +((rates as Record<string, number>).KRW * 100).toFixed(2)
         : +((rates as Record<string, number>).KRW).toFixed(2),
     }))
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .slice(-30); // 최근 30 영업일만 표시
+    .sort((a, b) => a.date.localeCompare(b.date));
 }
 
 function CustomTooltip({ active, payload, label, unit }: {
@@ -72,14 +81,22 @@ function CustomTooltip({ active, payload, label, unit }: {
 
 export default function ExchangeRateChart() {
   const [activeCurrency, setActiveCurrency] = useState('USD');
+  const [activePeriod, setActivePeriod] = useState<PeriodKey>('1m');
   const curr = CURRENCIES.find((c) => c.code === activeCurrency)!;
+  const period = PERIODS.find((p) => p.key === activePeriod)!;
 
-  const { data, isLoading, isError, error, refetch } = useQuery({
+  const { data: rawData, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['exchange-rate', activeCurrency],
     queryFn: () => fetchRates(activeCurrency),
     staleTime: 1000 * 60 * 30,
     retry: 1,
   });
+
+  // 기간 토글에 따라 캐시된 데이터를 슬라이스 (재요청 없음)
+  const data = useMemo(() => {
+    if (!rawData) return undefined;
+    return rawData.slice(-period.days);
+  }, [rawData, period.days]);
 
   const latestRate = data?.[data.length - 1]?.rate;
   const prevRate = data?.[data.length - 2]?.rate;
@@ -97,7 +114,7 @@ export default function ExchangeRateChart() {
         <div className="flex items-center justify-between mb-4">
           <div>
             <h2 className="text-base font-semibold text-slate-800">실시간 환율</h2>
-            <p className="text-xs text-slate-400 mt-0.5">ECB 기준 · 최근 30 영업일</p>
+            <p className="text-xs text-slate-400 mt-0.5">ECB 기준 · {period.label} 추이</p>
           </div>
           {/* 통화 탭 */}
           <div className="flex gap-1 bg-slate-100 p-1 rounded-lg">
@@ -117,20 +134,37 @@ export default function ExchangeRateChart() {
           </div>
         </div>
 
-        {/* 현재 환율 요약 */}
-        {data && latestRate && (
-          <div className="flex items-end gap-3 mb-5">
-            <span className="text-3xl font-bold text-slate-900">
-              {latestRate.toLocaleString()}
-            </span>
-            <span className="text-sm text-slate-400 mb-1">{curr.unit}</span>
-            {change !== null && changePct !== null && (
-              <span className={`text-sm font-medium mb-1 ${isUp ? 'text-red-500' : 'text-blue-500'}`}>
-                {isUp ? '▲' : '▼'} {Math.abs(change)} ({Math.abs(changePct)}%)
+        {/* 현재 환율 요약 + 기간 토글 */}
+        <div className="flex items-end justify-between gap-3 mb-5 flex-wrap">
+          {data && latestRate ? (
+            <div className="flex items-end gap-3">
+              <span className="text-3xl font-bold text-slate-900">
+                {latestRate.toLocaleString()}
               </span>
-            )}
+              <span className="text-sm text-slate-400 mb-1">{curr.unit}</span>
+              {change !== null && changePct !== null && (
+                <span className={`text-sm font-medium mb-1 ${isUp ? 'text-red-500' : 'text-blue-500'}`}>
+                  {isUp ? '▲' : '▼'} {Math.abs(change)} ({Math.abs(changePct)}%)
+                </span>
+              )}
+            </div>
+          ) : <div />}
+          <div className="flex gap-1 bg-slate-100 p-1 rounded-lg ml-auto">
+            {PERIODS.map((p) => (
+              <button
+                key={p.key}
+                onClick={() => setActivePeriod(p.key)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                  activePeriod === p.key
+                    ? 'bg-white text-slate-800 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
           </div>
-        )}
+        </div>
 
         {/* 로딩 */}
         {isLoading && (
@@ -181,12 +215,15 @@ export default function ExchangeRateChart() {
               />
               <Tooltip content={<CustomTooltip unit={curr.unit} />} />
               <Line
+                key={`${activeCurrency}-${activePeriod}`}
                 type="monotone"
                 dataKey="rate"
                 stroke={curr.color}
                 strokeWidth={2}
                 dot={false}
                 activeDot={{ r: 4, strokeWidth: 0 }}
+                animationDuration={900}
+                animationEasing="linear"
               />
             </LineChart>
           </ResponsiveContainer>

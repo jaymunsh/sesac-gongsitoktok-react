@@ -66,10 +66,11 @@ export interface MacroSnapshot {
   exchangeRateKrwUsd: number | null;
 }
 
+/** FastAPI 답변 신뢰도 검증 (백엔드 FastApiVerification 와 1:1) */
 export interface Verification {
   verdict: 'pass' | 'partial' | 'fail';
-  score: number;
-  notes: string;
+  /** 근거 결합도 0.0~1.0 — UI 라벨은 "정확도" 로 노출 */
+  groundedScore: number | null;
 }
 
 /** POST /api/v1/chat/ask, /continue 응답 */
@@ -86,23 +87,39 @@ export interface ChatResponse {
   error: string | null;
 }
 
-/** GET /api/v1/chat/room/{roomId}/messages 응답 아이템 */
+/** GET /api/v1/chat/room/{roomId}/messages 응답 아이템 (백엔드 ChatMessagesResponse.Item 매핑) */
 export interface ChatTimeline {
   question: string;
   answer: string;
   sourceContent: string | null;
-  macroSnapshot: MacroSnapshot | null;
+  /** 거시 스냅샷은 백엔드에서 JSON 문자열로 직렬화되어 내려옴 (Q&A 시점 그대로 동결 보관) */
+  macroSnapshot: string | null;
+  /** 답변 신뢰도 0.0~1.0 (nullable). 출처 모달의 "정확도" 뱃지에 사용 */
+  groundedScore: number | null;
   createdAt: string;
 }
 
-/** GET /api/v1/chat/rooms 응답 아이템 */
-export interface ChatRoomListItem {
+/** GET /api/v1/chat/room/{roomId}/messages 응답 envelope */
+export interface ChatMessagesResponse {
   roomId: number;
   corpCode: string;
   corpName: string;
-  firstQuestion: string;
+  messages: ChatTimeline[];
+}
+
+/** GET /api/v1/chat/rooms 응답 아이템 (v2 마이페이지 — 만료된 방만 반환) */
+export interface ChatRoomListItem {
+  roomId: number;
+  /** 최초 질문 첫 20자 슬라이싱 — 카드 본문 표시 */
+  roomTitle: string;
+  corpCode: string;
+  corpName: string;
+  /** 방 생성 시각 — 날짜별 그룹화 키 */
   createdAt: string;
-  updatedAt: string;
+  /** 마지막 활동 시각 — 카드 우측 시간 표시 */
+  lastActiveAt: string;
+  /** 세션 종료(만료) 시각 */
+  closedAt: string;
 }
 
 /** UI 전용: ChatPanel 실시간 렌더링용 (서버 타입과 별개) */

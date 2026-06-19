@@ -42,7 +42,7 @@ export default function CompanyPage() {
           {/* 기업명 + 채팅 버튼 */}
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-green-100 flex items-center justify-center text-green-700 font-bold text-sm">
+              <div className="w-10 h-10 rounded-lg flex items-center justify-center text-green-700 font-bold text-sm">
                 {detail?.logoUrl
                   ? <img src={detail.logoUrl} alt={corpName} className="w-full h-full object-contain rounded-lg" />
                   : corpName.slice(0, 2)

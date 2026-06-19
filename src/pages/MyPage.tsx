@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChatMessageBubble } from '../components/ChatMessage';
+import { SourceModal } from '../components/SourceModal';
 import { listRooms, getRoomMessages } from '../services/chat';
 import type { ChatRoomListItem, ChatTimeline } from '../types';
 
@@ -86,7 +87,7 @@ export default function MyPage() {
                         {room.corpName}
                       </span>
                       <span className="flex-1 text-sm text-slate-600 truncate">
-                        {room.firstQuestion}
+                        {room.roomTitle}
                       </span>
                       <span className="flex-shrink-0 text-xs text-slate-400">
                         {new Date(room.createdAt).toLocaleTimeString('ko-KR', {
@@ -159,6 +160,9 @@ function ReadOnlyPanel({ roomId, isExpanded, onExpand, onClose }: ReadOnlyPanelP
     enabled: !!roomId,
   });
 
+  const [sourceModalIdx, setSourceModalIdx] = useState<number | null>(null);
+  const activeItem = sourceModalIdx !== null ? timeline[sourceModalIdx] : null;
+
   return (
     <div className="flex flex-col h-full">
       <div className="flex items-center justify-between px-4 py-3 bg-green-700 flex-shrink-0">
@@ -212,10 +216,21 @@ function ReadOnlyPanel({ roomId, isExpanded, onExpand, onClose }: ReadOnlyPanelP
         {timeline.map((item, i) => (
           <div key={i}>
             <ChatMessageBubble message={{ id: `q-${i}`, role: 'user', content: item.question }} />
-            <ChatMessageBubble message={{ id: `a-${i}`, role: 'assistant', content: item.answer }} />
+            <ChatMessageBubble
+              message={{ id: `a-${i}`, role: 'assistant', content: item.answer }}
+              hasSource={!!item.sourceContent}
+              onOpenSource={() => setSourceModalIdx(i)}
+            />
           </div>
         ))}
       </div>
+
+      <SourceModal
+        open={activeItem !== null}
+        sourceContent={activeItem?.sourceContent ?? null}
+        groundedScore={activeItem?.groundedScore ?? null}
+        onClose={() => setSourceModalIdx(null)}
+      />
     </div>
   );
 }

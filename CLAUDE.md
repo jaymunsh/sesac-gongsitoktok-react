@@ -41,7 +41,7 @@ src/
   lib/                # 순수 유틸 (date, format, classNames)
   styles/
   types/              # 전역 타입
-  mocks/              # mock data JSON (10대 기업 정보 등)
+  mocks/              # mock data JSON (2대 기업 정보 등)
 ```
 
 ### 핵심 원칙
@@ -69,7 +69,7 @@ src/
 ## 4. 라우트 구조
 
 ```
-/                       → 메인 (10대 기업 로고 그리드)
+/                       → 메인 (2대 기업 로고 그리드)
 /login, /signup
 /company/:companyId     → 기업 요약 + 헤더 하단 10개 기업 탭 + 우상단 채팅 버튼
 /company/:companyId/chat → 채팅 시작 후 UI (스트리밍 모드)
@@ -84,7 +84,7 @@ src/
 
 ---
 
-## 5. 10대 기업 (mock data)
+## 5. 2대 기업 (mock data)
 
 초기에는 mock에 10개 기업 고정 (`src/mocks/companies.ts`).
 각 기업: `id`, `name`, `logoUrl`, `summary`, `metrics` 등. 데이터 스펙은 사용자가 추후 제공 → **임시 더미로 진행**.
