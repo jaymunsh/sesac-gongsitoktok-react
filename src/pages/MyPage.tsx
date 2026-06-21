@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChatMessageBubble } from '../components/ChatMessage';
 import { SourceModal } from '../components/SourceModal';
-import { listRooms, getRoomMessages } from '../services/chat';
+import CompanyLogo from '../components/CompanyLogo';
+import { listRooms, getRoomTimeline } from '../services/chat';
 import type { ChatRoomListItem, ChatTimeline } from '../types';
 
 const formatDate = (iso: string) => {
@@ -83,9 +84,10 @@ export default function MyPage() {
                           : 'border-slate-100'}
                       `}
                     >
-                      <span className="flex-shrink-0 px-2.5 py-1 text-xs font-semibold bg-green-100 text-green-700 rounded-full">
-                        {room.corpName}
-                      </span>
+                      <CompanyLogo
+                        logoUrl={room.logoUrl}
+                        corpName={room.corpName}
+                      />
                       <span className="flex-1 text-sm text-slate-600 truncate">
                         {room.roomTitle}
                       </span>
@@ -156,7 +158,7 @@ interface ReadOnlyPanelProps {
 function ReadOnlyPanel({ roomId, isExpanded, onExpand, onClose }: ReadOnlyPanelProps) {
   const { data: timeline = [], isLoading } = useQuery<ChatTimeline[]>({
     queryKey: ['roomMessages', roomId],
-    queryFn: () => getRoomMessages(roomId),
+    queryFn: () => getRoomTimeline(roomId),
     enabled: !!roomId,
   });
 

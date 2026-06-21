@@ -1,35 +1,46 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { ChatMessageBubble } from './ChatMessage';
+import { SourceModal } from './SourceModal';
+import NewChatConfirmModal from './NewChatConfirmModal';
 import { useChatStore, newUserMessage, newAssistantMessage } from '../store/chatStore';
-import { ask, continueChat } from '../services/chat';
+import { ask, continueChat, closeRoom } from '../services/chat';
 
 const TIMEOUT_MS = 30 * 60 * 1000;
+const TIMEOUT_SECONDS = TIMEOUT_MS / 1000;
 
-function useSessionTimer(trigger: number, isPending: boolean) {
-  const lastActivityRef = useRef(Date.now());
-  const [secondsLeft, setSecondsLeft] = useState(TIMEOUT_MS / 1000);
-
-  const reset = useCallback(() => {
-    lastActivityRef.current = Date.now();
-    setSecondsLeft(TIMEOUT_MS / 1000);
+/**
+ * 백엔드 lastActiveAt 을 기준으로 30분 잔여 시간을 계산하고 1초 주기로 표시.
+ *
+ * - lastActiveAt 변경 시점에만 reset — `messages.length` 트리거를 쓰면 hydrate(서버 히스토리 일괄 주입) 가
+ *   trigger 가 되어 백엔드 기준 잔여 시간이 무용지물이 됨. 따라서 trigger 는 lastActiveAt 자체.
+ * - isExpired=true 면 잔여 0 으로 강제 (만료 모드 진입 케이스 — 새로고침 직후 즉시 만료 상태 표시).
+ * - lastActiveAt=null 면 30분 그대로 (첫 질문 전).
+ */
+function useSessionTimer(lastActiveAt: string | null, isExpired: boolean) {
+  const computeRemaining = useCallback((iso: string | null): number => {
+    if (!iso) return TIMEOUT_SECONDS;
+    const elapsedMs = Date.now() - new Date(iso).getTime();
+    return Math.max(0, Math.floor((TIMEOUT_MS - elapsedMs) / 1000));
   }, []);
 
-  useEffect(() => {
-    if (trigger > 0) reset();
-  }, [trigger, reset]);
+  const [secondsLeft, setSecondsLeft] = useState<number>(
+    isExpired ? 0 : computeRemaining(lastActiveAt)
+  );
 
+  // lastActiveAt 변경 시 즉시 재계산 (mutation 응답으로 갱신된 시점)
   useEffect(() => {
-    if (!isPending && trigger > 0) reset();
-  }, [isPending, trigger, reset]);
+    setSecondsLeft(isExpired ? 0 : computeRemaining(lastActiveAt));
+  }, [lastActiveAt, isExpired, computeRemaining]);
 
+  // 1초 주기 카운트다운
   useEffect(() => {
+    if (isExpired) return;
     const interval = setInterval(() => {
-      const elapsed = Date.now() - lastActivityRef.current;
-      setSecondsLeft(Math.max(0, Math.floor((TIMEOUT_MS - elapsed) / 1000)));
+      setSecondsLeft(computeRemaining(lastActiveAt));
     }, 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [lastActiveAt, isExpired, computeRemaining]);
 
   return secondsLeft;
 }
@@ -67,18 +78,53 @@ function SessionTimerBadge({ secondsLeft }: { secondsLeft: number }) {
 interface ChatPanelProps {
   corpCode: string;
   companyName: string;
+  /** URL roomId 진입 후 hydrate 직후 전달되는 초기 마지막 활동 시각. 이후 응답마다 내부 state 로 갱신 */
+  initialLastActiveAt?: string | null;
+  /** true 면 만료 모드 — 입력 disable + 배너 표시 */
+  isExpired?: boolean;
+  /** /ask 응답으로 새 방이 생성됐을 때 — CompanyPage 가 URL queryParam 갱신 */
+  onRoomCreated?: (roomId: number, lastActiveAt: string) => void;
+  /** 새 채팅 시작 시 호출 — CompanyPage 가 URL queryParam 제거 + resetSession */
+  onStartFresh?: () => void;
   onFullscreen?: () => void;
   isFullscreen?: boolean;
   onExpire?: () => void;
   onClose?: () => void;
 }
 
-export default function ChatPanel({ corpCode, companyName, onFullscreen, isFullscreen, onExpire, onClose }: ChatPanelProps) {
+export default function ChatPanel({
+  corpCode,
+  companyName,
+  initialLastActiveAt = null,
+  isExpired = false,
+  onRoomCreated,
+  onStartFresh,
+  onFullscreen,
+  isFullscreen,
+  onExpire,
+  onClose,
+}: ChatPanelProps) {
   const { messages, addMessage, closeChat, currentRoomId, setCurrentRoomId } = useChatStore();
   const [inputValue, setInputValue] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [showExpireNotice, setShowExpireNotice] = useState(false);
   const [closeIn, setCloseIn] = useState(3);
+  const [sourceModalMsgId, setSourceModalMsgId] = useState<string | null>(null);
+  const activeSourceMsg = sourceModalMsgId !== null
+    ? messages.find((m) => m.id === sourceModalMsgId) ?? null
+    : null;
+
+  // 새 채팅 시작 confirm 모달
+  const [showNewChatConfirm, setShowNewChatConfirm] = useState(false);
+
+  // 백엔드 lastActiveAt 을 ChatPanel 내부 state 로 보관 — 응답마다 갱신
+  const [lastActiveAt, setLastActiveAt] = useState<string | null>(initialLastActiveAt);
+  useEffect(() => {
+    setLastActiveAt(initialLastActiveAt);
+  }, [initialLastActiveAt]);
+
+  // 410 응답 후 만료 알림 카운트다운 종료 시 onStartFresh 호출용 플래그
+  const expireTriggeredByErrorRef = useRef(false);
 
   const sendMutation = useMutation({
     mutationFn: (question: string) => {
@@ -91,31 +137,44 @@ export default function ChatPanel({ corpCode, companyName, onFullscreen, isFulls
     },
   });
 
-  const secondsLeft = useSessionTimer(messages.length, sendMutation.isPending);
+  const closeMutation = useMutation({
+    mutationFn: (roomId: number) => closeRoom(roomId),
+  });
+
+  const secondsLeft = useSessionTimer(lastActiveAt, isExpired);
 
   const handleClose = () => {
     closeChat();
     onClose?.();
   };
 
-  // 세션 타이머 만료 처리
+  // 활성 세션 중 30분 경과 만료 알림 (isExpired 모드 진입은 별도 — 배너로 표시)
   useEffect(() => {
-    if (secondsLeft === 0 && !showExpireNotice) {
+    if (secondsLeft === 0 && !showExpireNotice && !isExpired && lastActiveAt !== null) {
       setShowExpireNotice(true);
       setCloseIn(3);
+      expireTriggeredByErrorRef.current = false;
     }
-  }, [secondsLeft, showExpireNotice]);
+  }, [secondsLeft, showExpireNotice, isExpired, lastActiveAt]);
 
   useEffect(() => {
     if (!showExpireNotice) return;
     if (closeIn <= 0) {
-      handleClose();
-      onExpire?.();
+      // 410 자동 복구 케이스: URL/store 정리 후 빈 패널로 복귀
+      if (expireTriggeredByErrorRef.current) {
+        setShowExpireNotice(false);
+        expireTriggeredByErrorRef.current = false;
+        onStartFresh?.();
+      } else {
+        // 클라이언트 타이머 만료 케이스: 기존 흐름 (패널 닫고 onExpire 콜백)
+        handleClose();
+        onExpire?.();
+      }
       return;
     }
     const t = setTimeout(() => setCloseIn((p) => p - 1), 1000);
     return () => clearTimeout(t);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showExpireNotice, closeIn]);
 
   useEffect(() => {
@@ -124,30 +183,37 @@ export default function ChatPanel({ corpCode, companyName, onFullscreen, isFulls
 
   const handleSend = () => {
     const question = inputValue.trim();
-    if (!question || sendMutation.isPending) return;
+    if (!question || sendMutation.isPending || isExpired) return;
     setInputValue('');
     addMessage(newUserMessage(question));
 
     sendMutation.mutate(question, {
       onSuccess: (response) => {
-        if (response.error !== null) {
-          addMessage(newAssistantMessage(`[오류] ${response.error}`));
-          return;
-        }
         if (currentRoomId === null) {
           setCurrentRoomId(response.roomId);
+          onRoomCreated?.(response.roomId, response.lastActiveAt);
         }
-        let answer = response.answer;
+        setLastActiveAt(response.lastActiveAt);
+
+        let answer = response.answerText;
         if (response.outOfScope) {
           answer = `현재 ${companyName}에 관한 질문에만 답변할 수 있습니다.${
             response.detectedCompany ? ` (감지된 기업: ${response.detectedCompany})` : ''
           }`;
         }
-        addMessage(newAssistantMessage(answer));
+        const isAnsweredFromDart = !response.outOfScope;
+        addMessage(
+          newAssistantMessage(answer, {
+            sourceContent: isAnsweredFromDart ? response.sourceContent : null,
+            groundedScore: isAnsweredFromDart ? response.verification?.groundedScore ?? null : null,
+          })
+        );
       },
       onError: (error: unknown) => {
         const status = (error as { response?: { status?: number } }).response?.status;
         if (status === 410) {
+          // 410 자동 복구 — 만료 알림 3초 후 onStartFresh (URL 정리 + resetSession)
+          expireTriggeredByErrorRef.current = true;
           setShowExpireNotice(true);
           setCloseIn(3);
         } else {
@@ -164,6 +230,33 @@ export default function ChatPanel({ corpCode, companyName, onFullscreen, isFulls
     }
   };
 
+  // ── 새 채팅 시작 흐름 ──
+  const handleNewChatClick = () => {
+    if (currentRoomId === null) return;
+    setShowNewChatConfirm(true);
+  };
+
+  const handleNewChatConfirm = async () => {
+    try {
+      // 활성 모드면 close API 호출, 만료 모드면 생략 (멱등이지만 round-trip 회피)
+      if (!isExpired && currentRoomId !== null) {
+        await closeMutation.mutateAsync(currentRoomId);
+      }
+    } catch {
+      // close 실패해도 사용자 흐름은 진행 — 백엔드 close 가 멱등이라 무해
+    } finally {
+      setShowNewChatConfirm(false);
+      onStartFresh?.();
+    }
+  };
+
+  const inputDisabled = sendMutation.isPending || isExpired;
+  const inputPlaceholder = isExpired
+    ? '이전 채팅이 만료되어 입력할 수 없습니다'
+    : sendMutation.isPending
+    ? '답변 생성 중...'
+    : '무엇이든 물어보세요';
+
   return (
     <div className="relative flex flex-col h-full bg-white border-l border-slate-200 chat-panel-enter">
 
@@ -174,6 +267,21 @@ export default function ChatPanel({ corpCode, companyName, onFullscreen, isFulls
           <h3 className="text-sm font-bold text-white">{companyName}</h3>
         </div>
         <div className="flex items-center gap-2">
+          {/* 새 채팅 버튼 — currentRoomId 가 있을 때만 노출, 타이머 좌측 */}
+          {currentRoomId !== null && (
+            <button
+              onClick={handleNewChatClick}
+              disabled={closeMutation.isPending}
+              className="w-8 h-8 flex items-center justify-center text-green-200 hover:text-white hover:bg-green-600 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              aria-label="새 채팅 시작"
+              title="새 채팅 시작"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
+              </svg>
+            </button>
+          )}
+
           <SessionTimerBadge secondsLeft={secondsLeft} />
 
           {onFullscreen && (
@@ -204,7 +312,22 @@ export default function ChatPanel({ corpCode, companyName, onFullscreen, isFulls
         </div>
       </div>
 
-      {/* 만료 알림 오버레이 */}
+      {/* 만료 모드 배너 — 진입 시점부터 만료 케이스 */}
+      {isExpired && (
+        <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-3">
+          <p className="text-xs text-amber-800">
+            이전 채팅이 만료됐어요. 같은 회사로 새 채팅을 시작하시려면 우측 버튼을 누르세요.
+          </p>
+          <button
+            onClick={() => onStartFresh?.()}
+            className="flex-shrink-0 px-3 py-1.5 text-xs font-semibold text-white bg-green-700 rounded-md hover:bg-green-800 transition-colors"
+          >
+            새 채팅 시작
+          </button>
+        </div>
+      )}
+
+      {/* 만료 알림 오버레이 (활성 중 30분 경과 or 410 응답) */}
       {showExpireNotice && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/50 backdrop-blur-sm">
           <div className="mx-4 bg-white rounded-2xl shadow-2xl p-6 flex flex-col items-center gap-3 text-center max-w-xs w-full">
@@ -222,7 +345,16 @@ export default function ChatPanel({ corpCode, companyName, onFullscreen, isFulls
               <span className="text-xs text-slate-400">초 후 자동으로 닫힙니다</span>
             </div>
             <button
-              onClick={() => { handleClose(); onExpire?.(); }}
+              onClick={() => {
+                if (expireTriggeredByErrorRef.current) {
+                  setShowExpireNotice(false);
+                  expireTriggeredByErrorRef.current = false;
+                  onStartFresh?.();
+                } else {
+                  handleClose();
+                  onExpire?.();
+                }
+              }}
               className="w-full py-2 text-sm font-medium text-white bg-green-700 rounded-xl hover:bg-green-800 transition-colors"
             >
               지금 닫기
@@ -233,7 +365,7 @@ export default function ChatPanel({ corpCode, companyName, onFullscreen, isFulls
 
       {/* 메시지 목록 */}
       <div className="flex-1 overflow-y-auto p-4 space-y-1 custom-scrollbar bg-slate-50">
-        {messages.length === 0 && !sendMutation.isPending && (
+        {messages.length === 0 && !sendMutation.isPending && !isExpired && (
           <div className="flex flex-col items-center justify-center h-full text-center text-slate-400 gap-2 py-8">
             <div className="w-12 h-12 bg-green-100 rounded-full flex items-center justify-center text-2xl">
               💬
@@ -244,7 +376,16 @@ export default function ChatPanel({ corpCode, companyName, onFullscreen, isFulls
         )}
 
         {messages.map((msg) => (
-          <ChatMessageBubble key={msg.id} message={msg} />
+          <ChatMessageBubble
+            key={msg.id}
+            message={msg}
+            hasSource={msg.role === 'assistant' && !!msg.sourceContent}
+            onOpenSource={
+              msg.role === 'assistant' && !!msg.sourceContent
+                ? () => setSourceModalMsgId(msg.id)
+                : undefined
+            }
+          />
         ))}
 
         {/* 답변 대기 스피너 */}
@@ -278,8 +419,8 @@ export default function ChatPanel({ corpCode, companyName, onFullscreen, isFulls
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
             onKeyDown={handleKeyDown}
-            disabled={sendMutation.isPending}
-            placeholder={sendMutation.isPending ? '답변 생성 중...' : '무엇이든 물어보세요'}
+            disabled={inputDisabled}
+            placeholder={inputPlaceholder}
             className="
               flex-1 px-4 py-2.5 text-sm rounded-full border border-slate-200
               focus:outline-none focus:border-green-500 focus:ring-1 focus:ring-green-500
@@ -289,7 +430,7 @@ export default function ChatPanel({ corpCode, companyName, onFullscreen, isFulls
           />
           <button
             onClick={handleSend}
-            disabled={sendMutation.isPending || !inputValue.trim()}
+            disabled={inputDisabled || !inputValue.trim()}
             className="
               w-10 h-10 flex-shrink-0 flex items-center justify-center
               bg-green-700 text-white rounded-full
@@ -302,6 +443,22 @@ export default function ChatPanel({ corpCode, companyName, onFullscreen, isFulls
           </button>
         </div>
       </div>
+
+      {/* 출처 모달 */}
+      <SourceModal
+        open={activeSourceMsg !== null}
+        sourceContent={activeSourceMsg?.sourceContent ?? null}
+        groundedScore={activeSourceMsg?.groundedScore ?? null}
+        onClose={() => setSourceModalMsgId(null)}
+      />
+
+      {/* 새 채팅 시작 confirm 모달 */}
+      <NewChatConfirmModal
+        open={showNewChatConfirm}
+        isProcessing={closeMutation.isPending}
+        onConfirm={handleNewChatConfirm}
+        onCancel={() => setShowNewChatConfirm(false)}
+      />
     </div>
   );
 }

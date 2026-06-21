@@ -1,29 +1,146 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import CompanySummary from '../components/CompanySummary';
 import ChatPanel from '../components/ChatPanel';
-import { useChatStore } from '../store/chatStore';
+import { useChatStore, newUserMessage, newAssistantMessage } from '../store/chatStore';
+import { useAuthStore } from '../store/authStore';
 import { getCompanyDetail } from '../services/company';
+import { getActiveRoom, getRoomMessages } from '../services/chat';
+import type { UIChatMessage, ChatTimeline } from '../types';
+
+/**
+ * 백엔드 Q&A 타임라인을 ChatPanel 의 UIChatMessage 배열로 평탄화.
+ *
+ * 한 turn = (question, answer) 두 메시지. assistant 메시지에 sourceContent/groundedScore 동봉.
+ */
+function timelineToMessages(timeline: ChatTimeline[]): UIChatMessage[] {
+  return timeline.flatMap((t, i) => [
+    newUserMessage(t.question, `hist-u-${i}`),
+    newAssistantMessage(t.answer, {
+      sourceContent: t.sourceContent,
+      groundedScore: t.groundedScore,
+      id: `hist-a-${i}`,
+    }),
+  ]);
+}
 
 export default function CompanyPage() {
   const { corpCode = '' } = useParams<{ corpCode: string }>();
-  const { isChatOpen, openChat, closeChat, clearMessages } = useChatStore();
+  const queryClient = useQueryClient();
+
+  // 인증 게이트 — CompanyPage 는 ProtectedRoute 밖에 있어 비로그인 사용자도 진입 가능하지만,
+  // 채팅 관련 호출은 인증 복원이 끝나고 + 로그인 확정된 시점에만 발사. [022] 참조.
+  const isLoggedIn = useAuthStore((s) => s.isLoggedIn);
+  const isAuthChecked = useAuthStore((s) => s.isAuthChecked);
+  const chatAuthReady = isAuthChecked && isLoggedIn;
+
+  const {
+    isChatOpen,
+    openChat,
+    closeChat,
+    resetSession,
+    hydrateRoom,
+  } = useChatStore();
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // 기업 변경 시 채팅 닫고 메시지 초기화
-  useEffect(() => {
-    closeChat();
-    clearMessages();
-    setIsFullscreen(false);
-  }, [corpCode, closeChat, clearMessages]);
+  // ChatPanel 로 전달할 초기 lastActiveAt + 만료 모드 플래그
+  const [initialLastActiveAt, setInitialLastActiveAt] = useState<string | null>(null);
+  const [isExpiredMode, setIsExpiredMode] = useState(false);
 
+  // corpCode 변경 시 세션 리셋 (다른 회사로 이동)
+  const prevCorpCodeRef = useRef(corpCode);
+  useEffect(() => {
+    if (prevCorpCodeRef.current !== corpCode) {
+      resetSession();
+      closeChat();
+      setIsFullscreen(false);
+      setInitialLastActiveAt(null);
+      setIsExpiredMode(false);
+      prevCorpCodeRef.current = corpCode;
+    }
+  }, [corpCode, resetSession, closeChat]);
+
+  // 기업 상세
   const { data: detail, isLoading } = useQuery({
     queryKey: ['companyDetail', corpCode],
     queryFn: () => getCompanyDetail(corpCode),
     enabled: !!corpCode,
     staleTime: 1000 * 60 * 5,
   });
+
+  // [활성 방 lookup] — CompanyPage 진입 + 윈도우 포커스 시점에 발사 (다중 탭 동기화).
+  // 인증 복원 끝난 후에만 활성화 — refresh race 차단.
+  const { data: activeRoom } = useQuery({
+    queryKey: ['activeRoom', corpCode],
+    queryFn: () => getActiveRoom(corpCode),
+    enabled: !!corpCode && chatAuthReady,
+    refetchOnWindowFocus: true,
+    retry: false,
+    staleTime: 0,
+  });
+
+  // [메시지 히스토리 hydrate] — 활성 방 lookup 결과 있을 때만 발사.
+  // refetchOnWindowFocus: true 로 다른 탭에서 보낸 메시지도 포커스 시 자동 합류.
+  //
+  // 키를 ['roomEnvelope', roomId] 로 분리한 이유:
+  //   - MyPage 의 useQuery 는 같은 roomId 에 대해 ChatTimeline[] (배열) 을 캐시함 (queryKey 'roomMessages').
+  //   - 본 query 는 ChatMessagesResponse envelope (객체) 을 캐시.
+  //   - 같은 key 를 공유하면 한 컴포넌트가 박은 데이터 모양이 다른 컴포넌트에 cache hit 되어 .map 에러 등 발생.
+  const activeRoomId = activeRoom?.roomId ?? null;
+  const { data: roomEnvelope } = useQuery({
+    queryKey: ['roomEnvelope', activeRoomId],
+    queryFn: () => getRoomMessages(activeRoomId!),
+    enabled: !!activeRoomId && chatAuthReady,
+    refetchOnWindowFocus: true,
+    retry: false,
+    staleTime: 0,
+  });
+
+  // activeRoom 결과 반영 — 있으면 hydrate + 채팅창 자동 열기, 없으면 빈 패널 (사용자 클릭 시 진입)
+  useEffect(() => {
+    if (!chatAuthReady) return;
+
+    // 활성 방 없음 → 빈 상태로 유지 (사용자가 채팅 버튼 누르면 빈 패널 → 첫 질문 /ask)
+    if (activeRoom === null || activeRoom === undefined) {
+      // activeRoom undefined 는 lookup 진행 중. null 은 "결과 없음" 확정.
+      if (activeRoom === null) {
+        setInitialLastActiveAt(null);
+        setIsExpiredMode(false);
+      }
+      return;
+    }
+
+    // 활성 방 있음 + 메시지까지 도착하면 hydrate
+    if (roomEnvelope && roomEnvelope.roomId === activeRoom.roomId) {
+      hydrateRoom(roomEnvelope.roomId, timelineToMessages(roomEnvelope.messages));
+      setInitialLastActiveAt(roomEnvelope.lastActiveAt);
+      setIsExpiredMode(!roomEnvelope.isActive);
+      // 사용자가 이미 채팅 진행 중이었으므로 자동 열기
+      openChat();
+    }
+  }, [activeRoom, roomEnvelope, chatAuthReady, hydrateRoom, openChat]);
+
+  // ChatPanel 콜백 — /ask 응답으로 새 방 생성 시 activeRoom 캐시 무효화 (다음 lookup 에 반영)
+  const handleRoomCreated = useCallback(
+    (_roomId: number, lastActiveAt: string) => {
+      setInitialLastActiveAt(lastActiveAt);
+      setIsExpiredMode(false);
+      // 다른 탭이 윈도우 포커스 받을 때 새 방 발견하도록 캐시 무효화
+      queryClient.invalidateQueries({ queryKey: ['activeRoom', corpCode] });
+    },
+    [corpCode, queryClient]
+  );
+
+  // ChatPanel 콜백 — 새 채팅 시작 / 410 자동 복구 / 만료 배너
+  const handleStartFresh = useCallback(() => {
+    resetSession();
+    setInitialLastActiveAt(null);
+    setIsExpiredMode(false);
+    // 캐시 정리 — 다음 lookup 에서 닫힌 방 무시하고 새 상태 받아옴
+    queryClient.invalidateQueries({ queryKey: ['activeRoom', corpCode] });
+    queryClient.removeQueries({ queryKey: ['roomEnvelope'] });
+  }, [corpCode, resetSession, queryClient]);
 
   const handleCloseChat = () => {
     closeChat();
@@ -89,6 +206,10 @@ export default function CompanyPage() {
             <ChatPanel
               corpCode={corpCode}
               companyName={corpName}
+              initialLastActiveAt={initialLastActiveAt}
+              isExpired={isExpiredMode}
+              onRoomCreated={handleRoomCreated}
+              onStartFresh={handleStartFresh}
               onFullscreen={() => setIsFullscreen(true)}
               isFullscreen={false}
               onClose={handleCloseChat}
@@ -103,6 +224,10 @@ export default function CompanyPage() {
             <ChatPanel
               corpCode={corpCode}
               companyName={corpName}
+              initialLastActiveAt={initialLastActiveAt}
+              isExpired={isExpiredMode}
+              onRoomCreated={handleRoomCreated}
+              onStartFresh={handleStartFresh}
               onFullscreen={() => setIsFullscreen(false)}
               isFullscreen={true}
               onClose={handleCloseChat}
@@ -117,6 +242,10 @@ export default function CompanyPage() {
             <ChatPanel
               corpCode={corpCode}
               companyName={corpName}
+              initialLastActiveAt={initialLastActiveAt}
+              isExpired={isExpiredMode}
+              onRoomCreated={handleRoomCreated}
+              onStartFresh={handleStartFresh}
               onClose={handleCloseChat}
               onExpire={handleCloseChat}
             />
