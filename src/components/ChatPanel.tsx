@@ -3,6 +3,7 @@ import { useMutation } from '@tanstack/react-query';
 import { ChatMessageBubble } from './ChatMessage';
 import { SourceModal } from './SourceModal';
 import NewChatConfirmModal from './NewChatConfirmModal';
+import ChatErrorModal from './ChatErrorModal';
 import { useChatStore, newUserMessage, newAssistantMessage } from '../store/chatStore';
 import { ask, continueChat, closeRoom } from '../services/chat';
 
@@ -104,7 +105,7 @@ export default function ChatPanel({
   onExpire,
   onClose,
 }: ChatPanelProps) {
-  const { messages, addMessage, closeChat, currentRoomId, setCurrentRoomId } = useChatStore();
+  const { messages, addMessage, removeMessage, closeChat, currentRoomId, setCurrentRoomId } = useChatStore();
   const [inputValue, setInputValue] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [showExpireNotice, setShowExpireNotice] = useState(false);
@@ -116,6 +117,13 @@ export default function ChatPanel({
 
   // 새 채팅 시작 confirm 모달
   const [showNewChatConfirm, setShowNewChatConfirm] = useState(false);
+
+  // 챗봇 오류 모달 — code/traceId 분리 보관 (모달 닫혀도 디버깅 정보 즉시 사라지지 않게)
+  const [errorModal, setErrorModal] = useState<{ open: boolean; code: string; traceId: string | null }>({
+    open: false,
+    code: 'UNKNOWN',
+    traceId: null,
+  });
 
   // 백엔드 lastActiveAt 을 ChatPanel 내부 state 로 보관 — 응답마다 갱신
   const [lastActiveAt, setLastActiveAt] = useState<string | null>(initialLastActiveAt);
@@ -185,7 +193,9 @@ export default function ChatPanel({
     const question = inputValue.trim();
     if (!question || sendMutation.isPending || isExpired) return;
     setInputValue('');
-    addMessage(newUserMessage(question));
+    // 낙관적 UI — 즉시 user 말풍선 추가. 에러 발생 시 onError 가 같은 id 로 롤백
+    const userMsg = newUserMessage(question);
+    addMessage(userMsg);
 
     sendMutation.mutate(question, {
       onSuccess: (response) => {
@@ -210,15 +220,36 @@ export default function ChatPanel({
         );
       },
       onError: (error: unknown) => {
-        const status = (error as { response?: { status?: number } }).response?.status;
+        const err = error as {
+          response?: { status?: number; data?: { code?: string; traceId?: string } };
+        };
+        const status = err.response?.status;
         if (status === 410) {
           // 410 자동 복구 — 만료 알림 3초 후 onStartFresh (URL 정리 + resetSession)
           expireTriggeredByErrorRef.current = true;
           setShowExpireNotice(true);
           setCloseIn(3);
-        } else {
-          addMessage(newAssistantMessage('서버 오류가 발생했습니다. 잠시 후 다시 시도해주세요.'));
+          return;
         }
+
+        // 에러 종류 분기:
+        //   ① 응답 있는 에러 (4xx/5xx) — 백엔드가 명확히 실패 응답. 영속화 안 됨 → 롤백 + 입력 복원
+        //   ② 응답 없는 에러 (axios timeout / network) — 백엔드가 처리했는지 모름.
+        //       프론트 chatApi timeout(95s) ≈ 백엔드 WebClient timeout(90s) 마진이 빡빡해
+        //       백엔드는 성공·영속화 했어도 프론트는 응답 못 받는 케이스 존재 →
+        //       말풍선 유지 + 입력창 비움 + 모달에 "처리됐을 수 있어요" 안내
+        const hasResponse = !!err.response;
+        const code = err.response?.data?.code ?? (hasResponse ? 'UNKNOWN' : 'NO_RESPONSE');
+        const traceId = err.response?.data?.traceId ?? null;
+
+        if (hasResponse) {
+          // 백엔드 응답이 있는 에러 — 안전하게 롤백 + 입력 복원
+          removeMessage(userMsg.id);
+          setInputValue(question);
+        }
+        // else: 응답 없는 케이스 — user 말풍선·입력창 그대로 (백엔드 처리 가능성 보호)
+
+        setErrorModal({ open: true, code, traceId });
       },
     });
   };
@@ -458,6 +489,14 @@ export default function ChatPanel({
         isProcessing={closeMutation.isPending}
         onConfirm={handleNewChatConfirm}
         onCancel={() => setShowNewChatConfirm(false)}
+      />
+
+      {/* 챗봇 오류 모달 */}
+      <ChatErrorModal
+        open={errorModal.open}
+        code={errorModal.code}
+        traceId={errorModal.traceId}
+        onClose={() => setErrorModal((prev) => ({ ...prev, open: false }))}
       />
     </div>
   );

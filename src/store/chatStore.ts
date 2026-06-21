@@ -10,6 +10,8 @@ interface ChatState {
   addMessage: (msg: UIChatMessage) => void;
   /** 메시지 배열만 비움 — currentRoomId 는 유지 (히스토리만 리프레시) */
   clearMessages: () => void;
+  /** 특정 메시지 단건 제거 — 챗봇 에러 시 낙관적으로 추가했던 user 말풍선 롤백용 */
+  removeMessage: (id: string) => void;
 
   isLoading: boolean;
   setIsLoading: (v: boolean) => void;
@@ -34,6 +36,7 @@ export const useChatStore = create<ChatState>((set) => ({
   messages: [],
   addMessage: (msg) => set((state) => ({ messages: [...state.messages, msg] })),
   clearMessages: () => set({ messages: [] }),
+  removeMessage: (id) => set((state) => ({ messages: state.messages.filter((m) => m.id !== id) })),
 
   isLoading: false,
   setIsLoading: (v) => set({ isLoading: v }),

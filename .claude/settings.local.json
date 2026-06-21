@@ -17,7 +17,9 @@
       "PowerShell(npm list *)",
       "Bash(dir \"C:\\\\Users\\\\user\\\\Downloads\\\\kt_project\\\\ss_*.png\")",
       "PowerShell(Get-NetTCPConnection *)",
-      "PowerShell(Stop-Process *)"
+      "PowerShell(Stop-Process *)",
+      "Bash(git branch *)",
+      "Bash(git add *)"
     ]
   }
 }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import CompanySummary from '../components/CompanySummary';
@@ -48,17 +48,18 @@ export default function CompanyPage() {
   const [initialLastActiveAt, setInitialLastActiveAt] = useState<string | null>(null);
   const [isExpiredMode, setIsExpiredMode] = useState(false);
 
-  // corpCode 변경 시 세션 리셋 (다른 회사로 이동)
-  const prevCorpCodeRef = useRef(corpCode);
+  // corpCode 가 바뀌거나 페이지에 새로 진입할 때마다 무조건 세션 리셋.
+  //
+  // 과거에는 useRef 로 "이전 corpCode 와 다를 때만 reset" 으로 최적화했지만,
+  // useRef 초기값이 마운트 시점의 corpCode 라서 첫 마운트 시 prev === current → reset 미실행 →
+  // 이전 회사 chatStore 가 그대로 노출되는 데이터 누출 사고 발생. 깜빡임 짧고 안전성 우선.
+  // activeRoom lookup 이 즉시 발사되므로 빈 화면 → hydrate 까지 ~수백 ms 의 짧은 공백만 존재.
   useEffect(() => {
-    if (prevCorpCodeRef.current !== corpCode) {
-      resetSession();
-      closeChat();
-      setIsFullscreen(false);
-      setInitialLastActiveAt(null);
-      setIsExpiredMode(false);
-      prevCorpCodeRef.current = corpCode;
-    }
+    resetSession();
+    closeChat();
+    setIsFullscreen(false);
+    setInitialLastActiveAt(null);
+    setIsExpiredMode(false);
   }, [corpCode, resetSession, closeChat]);
 
   // 기업 상세
