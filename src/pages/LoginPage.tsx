@@ -11,11 +11,15 @@
 // ============================================================
 
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { login } from '../services/auth';
 
 export default function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  // 로그인 요구 시 원래 경로 (예: 상세페이지에서 챗봇 진입 시도 → /login 으로 진입)
+  // 성공 후 자동 복귀. 없으면 메인페이지로.
+  const from = (location.state as { from?: string } | null)?.from ?? '/';
 
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
@@ -38,7 +42,7 @@ export default function LoginPage() {
     setIsLoading(true);
     try {
       await login({ userId, password });
-      navigate('/');
+      navigate(from, { replace: true });
     } catch (err) {
       const code = (err as { response?: { data?: { code?: string } } })
         ?.response?.data?.code;

@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import CompanySummary from '../components/CompanySummary';
 import ChatPanel from '../components/ChatPanel';
+import LoginRequiredModal from '../components/LoginRequiredModal';
 import { useChatStore, newUserMessage, newAssistantMessage } from '../store/chatStore';
 import { useAuthStore } from '../store/authStore';
 import { getCompanyDetail } from '../services/company';
@@ -28,12 +29,24 @@ function timelineToMessages(timeline: ChatTimeline[]): UIChatMessage[] {
 export default function CompanyPage() {
   const { corpCode = '' } = useParams<{ corpCode: string }>();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const location = useLocation();
 
   // 인증 게이트 — CompanyPage 는 ProtectedRoute 밖에 있어 비로그인 사용자도 진입 가능하지만,
   // 채팅 관련 호출은 인증 복원이 끝나고 + 로그인 확정된 시점에만 발사. [022] 참조.
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn);
   const isAuthChecked = useAuthStore((s) => s.isAuthChecked);
   const chatAuthReady = isAuthChecked && isLoggedIn;
+
+  // 비로그인 사용자의 챗봇 진입 차단 — "무엇이든 물어보세요" 클릭 시 모달 표시
+  const [showLoginRequired, setShowLoginRequired] = useState(false);
+  const handleOpenChatClick = useCallback(() => {
+    if (!isLoggedIn) {
+      setShowLoginRequired(true);
+      return;
+    }
+    openChat();
+  }, [isLoggedIn]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const {
     isChatOpen,
@@ -171,7 +184,7 @@ export default function CompanyPage() {
 
             {!isChatOpen ? (
               <button
-                onClick={openChat}
+                onClick={handleOpenChatClick}
                 className="flex items-center gap-2 px-4 py-2 bg-green-700 text-white text-sm font-medium rounded-lg hover:bg-green-800 transition-colors shadow-sm"
               >
                 <span>💬</span>
@@ -253,6 +266,17 @@ export default function CompanyPage() {
           </div>
         )}
       </div>
+
+      {/* 비로그인 사용자가 챗봇 버튼 클릭 시 안내 모달 */}
+      <LoginRequiredModal
+        open={showLoginRequired}
+        onConfirm={() => {
+          setShowLoginRequired(false);
+          // 로그인 후 자동 복귀 위해 from path 전달 (현재 경로 + queryString)
+          navigate('/login', { state: { from: location.pathname + location.search } });
+        }}
+        onCancel={() => setShowLoginRequired(false)}
+      />
     </div>
   );
 }
