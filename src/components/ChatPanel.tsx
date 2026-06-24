@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
 import { ChatMessageBubble } from './ChatMessage';
 import { SourceModal } from './SourceModal';
@@ -105,11 +106,11 @@ export default function ChatPanel({
   onExpire,
   onClose,
 }: ChatPanelProps) {
+  const navigate = useNavigate();
   const { messages, addMessage, removeMessage, closeChat, currentRoomId, setCurrentRoomId } = useChatStore();
   const [inputValue, setInputValue] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [showExpireNotice, setShowExpireNotice] = useState(false);
-  const [closeIn, setCloseIn] = useState(3);
   const [sourceModalMsgId, setSourceModalMsgId] = useState<string | null>(null);
   const activeSourceMsg = sourceModalMsgId !== null
     ? messages.find((m) => m.id === sourceModalMsgId) ?? null
@@ -130,9 +131,6 @@ export default function ChatPanel({
   useEffect(() => {
     setLastActiveAt(initialLastActiveAt);
   }, [initialLastActiveAt]);
-
-  // 410 응답 후 만료 알림 카운트다운 종료 시 onStartFresh 호출용 플래그
-  const expireTriggeredByErrorRef = useRef(false);
 
   const sendMutation = useMutation({
     mutationFn: (question: string) => {
@@ -157,33 +155,50 @@ export default function ChatPanel({
   };
 
   // 활성 세션 중 30분 경과 만료 알림 (isExpired 모드 진입은 별도 — 배너로 표시)
+  // 한 만료 사이클당 한 번만 모달 노출 — 사용자가 모달 닫은 직후 effect 가 재실행되면서
+  // lastActiveAt prop 변경(setInitialLastActiveAt(null))이 아직 local state 에 전파되기 전에
+  // 다시 setShowExpireNotice(true) 가 호출돼 모달이 즉시 재오픈되는 race 방지.
+  const lastNotifiedActiveAtRef = useRef<string | null>(null);
   useEffect(() => {
-    if (secondsLeft === 0 && !showExpireNotice && !isExpired && lastActiveAt !== null) {
+    if (
+      secondsLeft === 0 &&
+      !showExpireNotice &&
+      !isExpired &&
+      lastActiveAt !== null &&
+      lastNotifiedActiveAtRef.current !== lastActiveAt
+    ) {
+      lastNotifiedActiveAtRef.current = lastActiveAt;
       setShowExpireNotice(true);
-      setCloseIn(3);
-      expireTriggeredByErrorRef.current = false;
     }
   }, [secondsLeft, showExpireNotice, isExpired, lastActiveAt]);
 
-  useEffect(() => {
-    if (!showExpireNotice) return;
-    if (closeIn <= 0) {
-      // 410 자동 복구 케이스: URL/store 정리 후 빈 패널로 복귀
-      if (expireTriggeredByErrorRef.current) {
-        setShowExpireNotice(false);
-        expireTriggeredByErrorRef.current = false;
-        onStartFresh?.();
-      } else {
-        // 클라이언트 타이머 만료 케이스: 기존 흐름 (패널 닫고 onExpire 콜백)
-        handleClose();
-        onExpire?.();
+  // 만료 모달 액션 — 자동 카운트다운 없이 사용자 명시 선택.
+  // 새 채팅 시작은 헤더의 새 채팅 버튼(handleNewChatConfirm) 과 동일한 close→reset 흐름:
+  //   close API 로 서버측 방을 명시적으로 종료한 뒤 onStartFresh — 그래야 직후의 activeRoom
+  //   refetch 가 이 방을 다시 끌어와 만료 상태를 복원하는 일이 없음.
+  //   (410 등 서버측 사전 종료 케이스는 close 호출이 에러로 떨어져도 무시.)
+  const handleExpireStartFresh = async () => {
+    try {
+      const roomId = useChatStore.getState().currentRoomId;
+      if (roomId !== null) {
+        await closeMutation.mutateAsync(roomId);
       }
-      return;
+    } catch {
+      // 이미 닫힌 방(410 등) — 사용자 흐름은 그대로 진행
+    } finally {
+      setShowExpireNotice(false);
+      onStartFresh?.();
     }
-    const t = setTimeout(() => setCloseIn((p) => p - 1), 1000);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showExpireNotice, closeIn]);
+  };
+  const handleExpireGoMyPage = () => {
+    setShowExpireNotice(false);
+    navigate('/mypage');
+  };
+  const handleExpireDismiss = () => {
+    setShowExpireNotice(false);
+    handleClose();
+    onExpire?.();
+  };
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -225,10 +240,8 @@ export default function ChatPanel({
         };
         const status = err.response?.status;
         if (status === 410) {
-          // 410 자동 복구 — 만료 알림 3초 후 onStartFresh (URL 정리 + resetSession)
-          expireTriggeredByErrorRef.current = true;
+          // 410 — 서버가 만료 통보. 모달 띄우고 사용자가 명시적으로 다음 행동 선택
           setShowExpireNotice(true);
-          setCloseIn(3);
           return;
         }
 
@@ -358,10 +371,10 @@ export default function ChatPanel({
         </div>
       )}
 
-      {/* 만료 알림 오버레이 (활성 중 30분 경과 or 410 응답) */}
+      {/* 만료 알림 오버레이 (활성 중 30분 경과 or 410 응답) — 자동 닫힘 없이 사용자 명시 선택 */}
       {showExpireNotice && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-          <div className="mx-4 bg-white rounded-2xl shadow-2xl p-6 flex flex-col items-center gap-3 text-center max-w-xs w-full">
+          <div className="mx-4 bg-white rounded-2xl shadow-2xl p-6 flex flex-col items-center gap-4 text-center max-w-sm w-full">
             <div className="w-14 h-14 rounded-full bg-red-100 flex items-center justify-center">
               <svg xmlns="http://www.w3.org/2000/svg" className="w-7 h-7 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6l4 2m6-2a10 10 0 1 1-20 0 10 10 0 0 1 20 0z" />
@@ -369,26 +382,30 @@ export default function ChatPanel({
             </div>
             <div>
               <p className="text-base font-bold text-slate-800">세션이 만료되었습니다</p>
-              <p className="text-xs text-slate-500 mt-1">마지막 대화 후 30분이 경과했습니다</p>
+              <p className="text-xs text-slate-500 mt-1">마지막 대화 후 30분이 경과했어요</p>
             </div>
-            <div className="flex items-center gap-2 px-4 py-2 bg-slate-50 rounded-full">
-              <span className="text-2xl font-bold text-red-500 font-mono w-5 text-center">{closeIn}</span>
-              <span className="text-xs text-slate-400">초 후 자동으로 닫힙니다</span>
+            <div className="flex flex-col gap-2 w-full">
+              <button
+                onClick={handleExpireStartFresh}
+                disabled={closeMutation.isPending}
+                className="w-full py-2.5 text-sm font-semibold text-white bg-green-700 rounded-xl hover:bg-green-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                {closeMutation.isPending ? '준비 중...' : '새 채팅 시작'}
+              </button>
+              <button
+                onClick={handleExpireGoMyPage}
+                disabled={closeMutation.isPending}
+                className="w-full py-2.5 text-sm font-medium text-slate-600 border border-slate-200 rounded-xl hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                마이페이지에서 확인
+              </button>
             </div>
             <button
-              onClick={() => {
-                if (expireTriggeredByErrorRef.current) {
-                  setShowExpireNotice(false);
-                  expireTriggeredByErrorRef.current = false;
-                  onStartFresh?.();
-                } else {
-                  handleClose();
-                  onExpire?.();
-                }
-              }}
-              className="w-full py-2 text-sm font-medium text-white bg-green-700 rounded-xl hover:bg-green-800 transition-colors"
+              onClick={handleExpireDismiss}
+              disabled={closeMutation.isPending}
+              className="text-xs text-slate-400 hover:text-slate-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
-              지금 닫기
+              그냥 닫기
             </button>
           </div>
         </div>

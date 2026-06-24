@@ -76,7 +76,7 @@ export default function CompanyPage() {
   }, [corpCode, resetSession, closeChat]);
 
   // 기업 상세
-  const { data: detail, isLoading } = useQuery({
+  const { data: detail, isLoading, isError: isDetailError, refetch: refetchDetail } = useQuery({
     queryKey: ['companyDetail', corpCode],
     queryFn: () => getCompanyDetail(corpCode),
     enabled: !!corpCode,
@@ -125,13 +125,29 @@ export default function CompanyPage() {
       return;
     }
 
-    // 활성 방 있음 + 메시지까지 도착하면 hydrate
+    // 활성 방 있음 + 메시지까지 도착하면 hydrate 시도
     if (roomEnvelope && roomEnvelope.roomId === activeRoom.roomId) {
-      hydrateRoom(roomEnvelope.roomId, timelineToMessages(roomEnvelope.messages));
+      const serverMessages = timelineToMessages(roomEnvelope.messages);
+      const { currentRoomId: storeRoomId, messages: localMessages } = useChatStore.getState();
+
+      // hydrate 발동 조건:
+      //   ① 방이 바뀐 경우 (storeRoomId 가 다르거나 비어있음 — 첫 진입 / 다른 방 전환)
+      //   ② 서버 timeline 이 로컬보다 더 긴 경우 (다른 탭에서 보낸 새 턴 합류)
+      // 둘 다 아니면 = 서버가 로컬보다 뒤처져 있다 → in-flight mutation 중 stale 응답이
+      // 낙관적 user 말풍선을 덮는 사고 방지를 위해 hydrate 를 건너뛰고 로컬을 신뢰.
+      const isNewRoom = storeRoomId !== roomEnvelope.roomId;
+      const serverIsAhead = serverMessages.length > localMessages.length;
+      if (isNewRoom || serverIsAhead) {
+        hydrateRoom(roomEnvelope.roomId, serverMessages);
+      }
+
       setInitialLastActiveAt(roomEnvelope.lastActiveAt);
       setIsExpiredMode(!roomEnvelope.isActive);
-      // 사용자가 이미 채팅 진행 중이었으므로 자동 열기
-      openChat();
+
+      // 자동 열기는 새 방 진입 시점에만 — refetch 마다 강제로 열면 사용자가 닫아둔 패널이 다시 튀어나옴
+      if (isNewRoom) {
+        openChat();
+      }
     }
   }, [activeRoom, roomEnvelope, chatAuthReady, hydrateRoom, openChat]);
 
@@ -151,12 +167,24 @@ export default function CompanyPage() {
     resetSession();
     setInitialLastActiveAt(null);
     setIsExpiredMode(false);
-    // 캐시 정리 — 다음 lookup 에서 닫힌 방 무시하고 새 상태 받아옴
-    queryClient.invalidateQueries({ queryKey: ['activeRoom', corpCode] });
+    // activeRoom 캐시를 선제적으로 null 로 박음 — close 실패/백엔드 지연으로 직후 refetch 가
+    // 옛 만료 방을 다시 끌어와 hydrate 가 옛 메시지를 복원하는 경합 방지.
+    // 이후의 invalidate 가 정상 케이스에선 null 로 자연스럽게 재확정.
+    queryClient.setQueryData(['activeRoom', corpCode], null);
     queryClient.removeQueries({ queryKey: ['roomEnvelope'] });
+    queryClient.invalidateQueries({ queryKey: ['activeRoom', corpCode] });
   }, [corpCode, resetSession, queryClient]);
 
   const handleCloseChat = () => {
+    closeChat();
+    setIsFullscreen(false);
+  };
+
+  // 만료 모달의 "그냥 닫기" 전용 — 패널은 닫되 만료 상태(isExpiredMode)는 살려둠.
+  // 그래야 사용자가 다시 챗봇 버튼을 눌렀을 때 ChatPanel 이 isExpired=true 로 마운트되어
+  // 만료 배너 + 입력 disabled 상태로 노출되고, 정상 채팅인 척 되살아나지 않음.
+  const handleExpireDismiss = () => {
+    setIsExpiredMode(true);
     closeChat();
     setIsFullscreen(false);
   };
@@ -170,49 +198,83 @@ export default function CompanyPage() {
         {/* 왼쪽: 기업 정보 + 공시 요약 */}
         <div className="flex-1 min-w-0 space-y-5 transition-all duration-300">
 
-          {/* 기업명 + 채팅 버튼 */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg flex items-center justify-center text-green-700 font-bold text-sm">
-                {detail?.logoUrl
-                  ? <img src={detail.logoUrl} alt={corpName} className="w-full h-full object-contain rounded-lg" />
-                  : corpName.slice(0, 2)
-                }
-              </div>
-              <h1 className="text-xl font-bold text-slate-800">{corpName}</h1>
-            </div>
-
-            {!isChatOpen ? (
-              <button
-                onClick={handleOpenChatClick}
-                className="flex items-center gap-2 px-4 py-2 bg-green-700 text-white text-sm font-medium rounded-lg hover:bg-green-800 transition-colors shadow-sm"
-              >
-                <span>💬</span>
-                무엇이든 물어보세요
-              </button>
-            ) : (
-              <button
-                onClick={handleCloseChat}
-                className="px-3 py-2 text-sm text-slate-500 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
-              >
-                채팅 닫기
-              </button>
-            )}
-          </div>
-
-          {/* 공시 요약 */}
           {isLoading ? (
-            <div className="space-y-3">
-              <div className="h-6 w-40 bg-slate-100 rounded animate-pulse" />
-              <div className="h-40 bg-slate-100 rounded-xl animate-pulse" />
+            // 로딩 중 — 헤더/요약/채팅 진입 모두 숨기고 중앙 스피너만 표시.
+            // (corpName 폴백이 corpCode 8자리 그대로 헤더에 깜빡이는 깨진 화면 회피)
+            <div className="flex flex-col items-center justify-center py-32 gap-3">
+              <div className="w-10 h-10 border-2 border-green-600 border-t-transparent rounded-full animate-spin" />
+              <p className="text-sm text-slate-400">기업 정보 불러오는 중...</p>
             </div>
-          ) : detail ? (
-            <CompanySummary data={detail} />
-          ) : null}
+          ) : isDetailError ? (
+            // 기업 정보 호출 실패 — 헤더/요약/채팅 진입 전부 숨기고 인라인 에러 카드 표시.
+            // (corpName 폴백이 corpCode 8자리 그대로 노출되는 깨진 화면 회피)
+            <div className="flex flex-col items-center justify-center py-20 px-6">
+              <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-sm p-8 flex flex-col items-center text-center">
+                <div className="w-14 h-14 rounded-full bg-amber-100 flex items-center justify-center mb-4">
+                  <svg xmlns="http://www.w3.org/2000/svg" className="w-7 h-7 text-amber-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
+                  </svg>
+                </div>
+                <h2 className="text-base font-bold text-slate-800 mb-1">기업 정보를 불러올 수 없어요</h2>
+                <p className="text-sm text-slate-500 mb-6 leading-relaxed">
+                  네트워크 상태를 확인하시거나<br />잠시 후 다시 시도해 주세요.
+                </p>
+                <div className="flex gap-2 w-full">
+                  <button
+                    onClick={() => navigate('/')}
+                    className="flex-1 py-2.5 text-sm font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+                  >
+                    메인으로
+                  </button>
+                  <button
+                    onClick={() => refetchDetail()}
+                    className="flex-1 py-2.5 text-sm font-medium text-white bg-green-700 rounded-lg hover:bg-green-800 transition-colors"
+                  >
+                    다시 시도
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* 기업명 + 채팅 버튼 */}
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-lg flex items-center justify-center text-green-700 font-bold text-sm">
+                    {detail?.logoUrl
+                      ? <img src={detail.logoUrl} alt={corpName} className="w-full h-full object-contain rounded-lg" />
+                      : corpName.slice(0, 2)
+                    }
+                  </div>
+                  <h1 className="text-xl font-bold text-slate-800">{corpName}</h1>
+                </div>
+
+                {!isChatOpen ? (
+                  <button
+                    onClick={handleOpenChatClick}
+                    className="flex items-center gap-2 px-4 py-2 bg-green-700 text-white text-sm font-medium rounded-lg hover:bg-green-800 transition-colors shadow-sm"
+                  >
+                    <span>💬</span>
+                    무엇이든 물어보세요
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleCloseChat}
+                    className="px-3 py-2 text-sm text-slate-500 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+                  >
+                    채팅 닫기
+                  </button>
+                )}
+              </div>
+
+              {/* 공시 요약 — 로딩/에러는 상단 분기에서 처리되므로 여기서는 detail 만 체크 */}
+              {detail ? <CompanySummary data={detail} /> : null}
+            </>
+          )}
         </div>
 
         {/* 채팅 패널 — 데스크탑 사이드 패널 */}
-        {isChatOpen && !isFullscreen && (
+        {!isLoading && !isDetailError && isChatOpen && !isFullscreen && (
           <div
             className="hidden lg:flex flex-col flex-[2] min-w-0 rounded-xl overflow-hidden border border-slate-200 shadow-lg"
             style={{ height: 'calc(100vh - 10rem)' }}
@@ -227,13 +289,13 @@ export default function CompanyPage() {
               onFullscreen={() => setIsFullscreen(true)}
               isFullscreen={false}
               onClose={handleCloseChat}
-              onExpire={handleCloseChat}
+              onExpire={handleExpireDismiss}
             />
           </div>
         )}
 
         {/* 전체화면 모드 */}
-        {isChatOpen && isFullscreen && (
+        {!isLoading && !isDetailError && isChatOpen && isFullscreen && (
           <div className="fixed inset-0 z-50 flex flex-col bg-white">
             <ChatPanel
               corpCode={corpCode}
@@ -245,13 +307,13 @@ export default function CompanyPage() {
               onFullscreen={() => setIsFullscreen(false)}
               isFullscreen={true}
               onClose={handleCloseChat}
-              onExpire={handleCloseChat}
+              onExpire={handleExpireDismiss}
             />
           </div>
         )}
 
         {/* 모바일: 풀스크린 오버레이 */}
-        {isChatOpen && (
+        {!isLoading && !isDetailError && isChatOpen && (
           <div className="lg:hidden fixed inset-0 z-50 flex flex-col">
             <ChatPanel
               corpCode={corpCode}
@@ -261,7 +323,7 @@ export default function CompanyPage() {
               onRoomCreated={handleRoomCreated}
               onStartFresh={handleStartFresh}
               onClose={handleCloseChat}
-              onExpire={handleCloseChat}
+              onExpire={handleExpireDismiss}
             />
           </div>
         )}

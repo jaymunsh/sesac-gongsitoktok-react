@@ -19,7 +19,8 @@
       "PowerShell(Get-NetTCPConnection *)",
       "PowerShell(Stop-Process *)",
       "Bash(git branch *)",
-      "Bash(git add *)"
+      "Bash(git add *)",
+      "Bash(npx tsc *)"
     ]
   }
 }
