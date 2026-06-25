@@ -27,3 +27,5 @@ dist-ssr
 ss_*.png
 run_*.png
 verify_*.png
+
+.claude/settings.local.json
